@@ -1,0 +1,11 @@
+LIBRARY advapi32.dll
+EXPORTS
+  OpenProcessToken
+  GetTokenInformation
+  LookupPrivilegeValueW
+  PrivilegeCheck
+  DuplicateTokenEx
+  SetThreadToken
+  SetTokenInformation
+  RevertToSelf
+  CreateProcessAsUserW

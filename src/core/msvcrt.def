@@ -1,0 +1,9 @@
+LIBRARY msvcrt.dll
+EXPORTS
+  malloc
+  free
+  calloc
+  realloc
+  qsort
+  wcslen
+  _wcsicmp

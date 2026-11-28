@@ -1,0 +1,23 @@
+# Build outputs
+*.exe
+*.obj
+*.pdb
+*.lib
+*.exp
+*.dll
+build.manifest
+zig-cache/
+.zig-cache/
+zig-out/
+
+# Diagnostics and transient files
+*.log
+*.bmp
+nul
+
+# Editor / OS metadata
+Thumbs.db
+Desktop.ini
+.DS_Store
+*~
+*.swp
