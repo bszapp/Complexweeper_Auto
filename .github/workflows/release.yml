@@ -1,0 +1,108 @@
+name: Build and release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag, e.g. v1.0.0'
+        required: true
+        type: string
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Zig 0.14.1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '0.14.1'
+          $zip = "zig-x86_64-windows-$version.zip"
+          $expected = '554f5378228923ffd558eac35e21af020c73789d87afeabf4bfd16f2e6feed2c'
+          Invoke-WebRequest -Uri "https://ziglang.org/download/$version/$zip" -OutFile $zip
+          $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Zig archive SHA256 mismatch: $actual" }
+          $dest = Join-Path $env:RUNNER_TEMP 'zig'
+          Expand-Archive -Path $zip -DestinationPath $dest
+          $zigDir = Get-ChildItem -Path $dest -Directory | Select-Object -First 1
+          & "$($zigDir.FullName)\zig.exe" version
+          $zigDir.FullName >> $env:GITHUB_PATH
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmd /c build.bat
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
+          Get-Item Complexweeper_Auto.exe | Select-Object Name, Length
+
+      - name: Checksum
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $hash = (Get-FileHash -Algorithm SHA256 Complexweeper_Auto.exe).Hash.ToLowerInvariant()
+          "$hash  Complexweeper_Auto.exe" | Set-Content -Path SHA256SUMS.txt -Encoding ascii
+          Get-Content SHA256SUMS.txt
+
+      - name: Resolve tag
+        id: meta
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $tag = $env:INPUT_TAG
+          if (-not $tag) { $tag = $env:REF_NAME }
+          if (-not $tag) { throw 'No release tag.' }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Create release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $notes = @(
+            "Zig 0.14.1 Windows build from $env:SHA.",
+            '',
+            'Verify:',
+            '  gh release verify ' + $env:TAG,
+            '  gh release verify-asset ' + $env:TAG + ' Complexweeper_Auto.exe'
+          ) -join "`n"
+          Set-Content -Path RELEASE_NOTES.md -Value $notes -Encoding utf8
+          gh release create $env:TAG Complexweeper_Auto.exe SHA256SUMS.txt --target $env:SHA --title $env:TAG --notes-file RELEASE_NOTES.md
+          if ($LASTEXITCODE -ne 0) { throw 'Release creation failed.' }
+          $endpoint = 'repos/{0}/releases/tags/{1}' -f $env:GITHUB_REPOSITORY, $env:TAG
+          $immutable = (gh api $endpoint --jq .immutable).Trim()
+          if ($immutable -ne 'true') {
+            throw 'Release is not immutable. Enable Settings > Releases > Enable release immutability for this repository.'
+          }
+
+      - name: Verify release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ok = $false
+          for ($i = 1; $i -le 10; $i++) {
+            gh release verify $env:TAG
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            Start-Sleep -Seconds 3
+          }
+          if (-not $ok) { throw 'Release attestation verification failed.' }
+          gh release verify-asset $env:TAG Complexweeper_Auto.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Asset verification failed.' }
