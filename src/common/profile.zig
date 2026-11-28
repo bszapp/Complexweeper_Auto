@@ -7,7 +7,7 @@ pub const Kind = enum(u8) {
     cell_hash, cell_match, header_hash, wave, audit, counter_decode, counter_apply,
     face_match, face_control, solve, plan, same_coord_wait, cursor, send_input,
     render_cpu, render_text, render_present, badge, dwm_flush, retry_idle, yield_thread,
-    recovery, failure_dump, log_format, log_io, cleanup, end,
+    recovery, failure_dump, topmost_overlay, topmost_badge, log_format, log_io, cleanup, end,
 };
 pub const count = @intFromEnum(Kind.end);
 pub const Snapshot = struct {

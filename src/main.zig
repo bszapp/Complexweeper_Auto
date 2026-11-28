@@ -42,6 +42,7 @@ pub fn main() void {
     const startup_scope = prof.enter(.startup);
     diag.init();
     defer diag.finish();
+    diag.log("startup uiaccess={any} optimize={s}", .{ core.have_uiaccess, @tagName(@import("builtin").mode) });
 
     // ===== 3. 环境变量开关，默认全部关闭 =====
     if (std.process.getEnvVarOwned(std.heap.page_allocator, "COMPLEXWEEPER_PROFILE_NO_OVERLAY")) |value| {
@@ -58,6 +59,8 @@ pub fn main() void {
         core.suppress_screensaver = !std.mem.eql(u8, value, "1");
         std.heap.page_allocator.free(value);
     } else |_| {}
+
+    diag.log("options no_board_overlay={any} clean_mode={any} suppress_screensaver={any} keep_top_interval_ms={d}", .{ core.no_board_overlay, core.clean_mode, core.suppress_screensaver, core.KEEP_TOP_INTERVAL_MS });
 
     // ===== 4. 抑制屏保 =====
     // 安全桌面以 system 完整性级别运行，UIAccess 也画不上去，
@@ -145,6 +148,7 @@ pub fn main() void {
     // 没有 WM_TIMER 节拍，每轮主动轮询一次屏幕，做固定的 6 件事。
     var msg: w.MSG = undefined;
     while (!core.quit) {
+        const loop_profile = if (diag.enabled()) prof.snap() else null;
         // ① 消息泵：处理触摸/关闭消息，WM_QUIT(0x12) 会让 quit 置位
         {
             const ps = prof.enter(.message_pump);
@@ -218,6 +222,13 @@ pub fn main() void {
             const ps = prof.enter(.yield_thread);
             defer ps.leave();
             _ = core.SwitchToThread();
+        }
+        if (loop_profile) |before| {
+            const after = prof.snap();
+            if (after.elapsed(before) >= 80) {
+                diag.log("slow_loop clicks_before={d} clicks_after={d} pending_before={any} pending_after={any} located={any}", .{ clicks_before, core.clicks, pending_before, core.pending, core.geo != null });
+                core.reportProfile("slow_loop", before, after);
+            }
         }
     }
 

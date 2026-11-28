@@ -20,6 +20,12 @@ const diag = @import("../common/diagnostics.zig");
 const prof = @import("../common/profile.zig");
 const timing = @import("../solver/face_policy.zig");
 extern fn cw_count_stats([*]u64) void;
+extern fn cw_profile_stage_start(c_int) void;
+extern fn cw_profile_stage_read([*]f64, [*]u32) void;
+const solver_phase_names = [_][]const u8{
+    "propagate", "pair_proof", "local_infer", "typed_exact", "typed_approx", "cluster_bp",
+    "risk_refine", "extended_proof", "region_enhance", "global_proof", "type_refine",
+};
 pub extern fn cw_prepare_uiaccess() c_int;
 pub extern "user32" fn PeekMessageW(*w.MSG, w.HWND, u32, u32, u32) callconv(.c) w.BOOL;
 pub extern "user32" fn MsgWaitForMultipleObjectsEx(u32, ?[*]const w.HANDLE, u32, u32, u32) callconv(.c) u32;
@@ -273,6 +279,7 @@ const ActionTrace = struct {
     intermediate: u64 = 0,
     unrecognized: u64 = 0,
     face_busy: u64 = 0,
+    next_wait_report: u64 = 100,
     changed: usize = 0,
     captures: u64 = 0,
     pixels: u64 = 0,
@@ -398,8 +405,16 @@ pub fn enforceTopmost() void {
     // ZBID_SYSTEM_TOOLS，因此不存在 Z 序竞争。Win7 或
     // 令牌获取失败时，退回定时重新设置 HWND_TOPMOST。
     if (have_uiaccess) return;
-    if (overlay != null) _ = w.SetWindowPos(overlay, top, 0, 0, 0, 0, SWP_KEEP_TOP);
-    if (badge != null) _ = w.SetWindowPos(badge, top, 0, 0, 0, 0, SWP_KEEP_TOP);
+    if (overlay != null) {
+        const ps = prof.enter(.topmost_overlay);
+        defer ps.leave();
+        _ = w.SetWindowPos(overlay, top, 0, 0, 0, 0, SWP_KEEP_TOP);
+    }
+    if (badge != null) {
+        const ps = prof.enter(.topmost_badge);
+        defer ps.leave();
+        _ = w.SetWindowPos(badge, top, 0, 0, 0, 0, SWP_KEEP_TOP);
+    }
 }
 pub fn desktop() R {
     return .{ .x = w.GetSystemMetrics(76), .y = w.GetSystemMetrics(77), .w = w.GetSystemMetrics(78), .h = w.GetSystemMetrics(79) };
@@ -420,6 +435,8 @@ fn snapInto(r: R, dst: *Surface, ww: i32, hh: i32, purpose: CaptureKind) ?v.Imag
         c.pixels += pixels;
         c.ticks += duration;
         c.max_ticks = @max(c.max_ticks, duration);
+        if (diag.enabled() and millis(duration) >= 50)
+            diag.log("slow_capture purpose={s} ms={d:.3} rect={any} action={d}", .{ @tagName(purpose), millis(duration), r, if (action.active) action.id else 0 });
     }
     if ((dst.dc == null or dst.width < r.w or dst.height < r.h) and !dst.ensure(ww, hh)) {
         diag.log("DIB allocation failed {d}x{d} error={d}", .{ r.w, r.h, GetLastError() });
@@ -509,6 +526,7 @@ pub fn invalidate(reason: []const u8) void {
     expected_flag = null;
     board = .{};
     retry_at = w.GetTickCount64() + 100;
+    diag.log("retry scheduled delay_ms=100 reason={s}", .{reason});
     draw_dirty = true;
 }
 fn click(x: i32, y: i32, right: bool) bool {
@@ -790,6 +808,14 @@ fn checkStalledFace(g: v.Geo) bool {
     if (timing.stalledProbeDue(w.GetTickCount64(), pending_at, last_face_at)) return checkFace(g);
     return true;
 }
+// Log an unresolved click at increasing milestones, not every poll.
+fn tracePending(reason: []const u8, now: u64) void {
+    if (!diag.enabled() or !action.active) return;
+    const elapsed = now -| pending_at;
+    if (elapsed < action.next_wait_report) return;
+    diag.log("pending_wait action={d} reason={s} elapsed_ms={d} polls={d} unchanged={d} intermediate={d} unrecognized={d}", .{ action.id, reason, elapsed, action.polls, action.unchanged, action.intermediate, action.unrecognized });
+    action.next_wait_report = if (elapsed < 250) 250 else if (elapsed < 500) 500 else if (elapsed < 1000) 1000 else elapsed + 500;
+}
 pub fn step() void {
     const ps = prof.enter(.step_control);
     defer ps.leave();
@@ -800,13 +826,14 @@ pub fn step() void {
         const st = w.GetTickCount64();
         const img = snap(screen, .locate) orelse {
             retry_at = now + 500;
+            diag.log("retry scheduled delay_ms=500 reason=locate capture failed", .{});
             return;
         };
         geo = v.locate(img, &board);
         scan_ms = w.GetTickCount64() - st;
         if (geo == null) {
             failed_locations += 1;
-            if (failed_locations <= 3) {
+            if (diag.enabled() and failed_locations <= 3) {
                 diag.log("locate failed #{d} {d}ms screen={any} probe={any} reason={s} stats={any} fractional={any}", .{ failed_locations, scan_ms, screen, clean_probe, v.stats.reason, v.stats, v.fractional_stats });
                 var black: usize = 0;
                 var gray: usize = 0;
@@ -828,6 +855,7 @@ pub fn step() void {
             // 如果透明探测也失败，搜索期间让大覆盖层保持全透明，
             // 免得遮住刚出现的游戏窗口；角标仍然显示搜索状态。
             retry_at = w.GetTickCount64() + 500;
+            diag.log("retry scheduled delay_ms=500 reason=locate failed attempt={d} scan_ms={d}", .{ failed_locations, scan_ms });
             return;
         }
         if (clean_probe and probe_had_marks) {
@@ -879,6 +907,7 @@ pub fn step() void {
             action.unchanged += 1;
             perf.frame_polls += 1;
             if (!checkStalledFace(g)) return;
+            tracePending("hash_unchanged", now);
             if (now - pending_at > 2000) invalidate("click not reflected in screenshot");
             return;
         }
@@ -889,6 +918,7 @@ pub fn step() void {
             if (first_changed_frame and expected_flag == null) {
                 if (!checkFace(g)) return;
             } else if (!checkStalledFace(g)) return;
+            tracePending("tile_unrecognized", now);
             if (now - pending_at > 2000) {
                 invalidate("clicked tile unrecognized");
             }
@@ -905,6 +935,7 @@ pub fn step() void {
             if (cur.flag != f) {
                 action.intermediate += 1;
                 if (!checkStalledFace(g)) return;
+                tracePending("flag_intermediate", now);
                 if (now - pending_at > 2000) invalidate("final flag state not confirmed");
                 return;
             }
@@ -917,6 +948,7 @@ pub fn step() void {
                 if (first_changed_frame and cur.clue == m.terminal) {
                     if (!checkFace(g)) return;
                 } else if (!checkStalledFace(g)) return;
+                tracePending("reveal_intermediate", now);
                 if (now - pending_at > 2000) invalidate("left reveal not confirmed");
                 return;
             }
@@ -1015,6 +1047,8 @@ pub fn step() void {
         if (!have_solution) {
             round_started = st;
             status = w.wstr("局部推理中");
+            const stage_trace = diag.enabled();
+            if (stage_trace) cw_profile_stage_start(1);
             const sb = qpc();
             {
                 const ps2 = prof.enter(.solve);
@@ -1022,6 +1056,16 @@ pub fn step() void {
                 solver.solve(&board, &solution);
             }
             const elapsed = qpc() - sb;
+            if (stage_trace) {
+                var times: [solver_phase_names.len]f64 = undefined;
+                var calls: [solver_phase_names.len]u32 = undefined;
+                cw_profile_stage_read(&times, &calls);
+                cw_profile_stage_start(0);
+                diag.log("solver_detail wall_ms={d:.3} consistent={any} stage={d} unopened={d} inventory_known={any}", .{ millis(elapsed), solution.consistent, solution.stage, board.unopened(), board.counts != null });
+                for (solver_phase_names, times, calls) |name, duration, count| {
+                    if (count > 0) diag.log("solver_phase name={s} ms={d:.3} calls={d}", .{ name, duration, count });
+                }
+            }
             solve_ms = @intFromFloat(@round(millis(elapsed)));
             perf.solves += 1;
             perf.solve_ticks += elapsed;

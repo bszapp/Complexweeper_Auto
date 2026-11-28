@@ -206,15 +206,34 @@ static void ref_exact_scores(int n,const int16_t *b,uint8_t *d,double *risk,uint
 /* Stats: stage, typed-exact, pair joins, local count cache hits, local cutoff
  * cache hits, BP sweeps, VE refined, extended proofs, separator solved,
  * separator cache hits, global proofs, type refined. */
+/* Optional per-stage diagnostics. No clock reads when disabled. The
+ * production solver's arguments, deadlines and return values are unchanged. */
+#define CW_STAGE_N 11
+static int cw_stage_on;
+static double cw_stage_started, cw_stage_ms[CW_STAGE_N];
+static uint32_t cw_stage_calls[CW_STAGE_N];
+void cw_profile_stage_start(int on){
+    cw_stage_on=on;
+    if(on){memset(cw_stage_ms,0,sizeof(cw_stage_ms));memset(cw_stage_calls,0,sizeof(cw_stage_calls));}
+}
+void cw_profile_stage_read(double *ms,uint32_t *calls){
+    memcpy(ms,cw_stage_ms,sizeof(cw_stage_ms));memcpy(calls,cw_stage_calls,sizeof(cw_stage_calls));
+}
+static void cw_stage_begin(void){if(cw_stage_on)cw_stage_started=nowms();}
+static int cw_stage_end(int id,int result){
+    if(cw_stage_on){cw_stage_ms[id]+=nowms()-cw_stage_started;cw_stage_calls[id]++;}
+    return result;
+}
+#define CW_STAGE(id,expr) (cw_stage_begin(),cw_stage_end((id),(expr)))
 int cw_reference_solve(int w,int h,int mode,const int16_t *b,uint8_t *d,const int32_t *counts,double *risk,uint8_t *exact,double *types,uint8_t *av,int ms,int *stats){int n=w*h;if(w<1||w>40||h<1||h>30||!counts)return 0;double start=nowms();memset(stats,0,12*sizeof(int));memset(exact,0,n);memset(av,0,n);memset(types,0,5*n*sizeof(double));int total=0;for(int t=0;t<4;t++){if(counts[t]<0)return -1;total+=counts[t];}for(int j=0;j<n;j++)risk[j]=NAN;
- if(ref_propagate(w,h,mode,b,d,total,NULL,start+ms)<=0)return -1;if(ref_propagate(w,h,mode,b,d,total,counts,nowms()+80)<=0)return -1;ref_facts(b,d,n,risk,exact);stats[0]=1;
+ if(CW_STAGE(0,ref_propagate(w,h,mode,b,d,total,NULL,start+ms))<=0)return -1;if(CW_STAGE(0,ref_propagate(w,h,mode,b,d,total,counts,nowms()+80))<=0)return -1;ref_facts(b,d,n,risk,exact);stats[0]=1;
  if(ref_safe(b,d,n))goto finish;
- {double localstart=nowms();int localms=(int)fmax(200,fmin(350,ms*.22));int r=cw_pair_proof(w,h,mode,b,d,(int)fmax(45,fmin(220,localms*.22)));if(r<0)return -1;stats[2]=r;if(ref_propagate(w,h,mode,b,d,total,NULL,localstart+localms)<=0)return -1;ref_facts(b,d,n,risk,exact);stats[0]=2;if(ref_safe(b,d,n))goto finish;
-  uint64_t a=l_hits,c=l_hard;r=cw_local_infer(w,h,mode,b,d,total,risk,exact,(int)fmax(1,localms-(nowms()-localstart)));stats[3]=(int)(l_hits-a);stats[4]=(int)(l_hard-c);if(r<0)return -1;stats[0]=3;if(ref_propagate(w,h,mode,b,d,total,counts,nowms()+80)<=0)return -1;ref_facts(b,d,n,risk,exact);if(ref_safe(b,d,n))goto finish;}
- {uint8_t quality[N]={0};double deadline=MIN(start+ms-150,nowms()+fmin(1800,ms*.30));int r=cw_typed_stage(w,h,mode,b,d,counts,types,quality,(int)(deadline-nowms()),0);if(r<0)return -1;if(r==2){stats[0]=4;stats[1]=1;ref_exact_scores(n,b,d,risk,exact,types,av);goto finish;}}
- {double accstart=nowms(),accms=fmax(250,fmin(2500,ms*.50)-(accstart-start)),accend=accstart+fmax(200,accms),weights[5]={0};for(int j=0;j<n;j++)if(b[j]==COVERED&&risk[j]!=0&&risk[j]!=1)exact[j]=0;uint8_t quality[N]={0};int r=cw_typed_stage(w,h,mode,b,d,counts,types,quality,(int)fmax(120,accms*.35),1);if(r<0)return -1;if(r==2){stats[0]=4;stats[1]=1;ref_exact_scores(n,b,d,risk,exact,types,av);goto finish;}stats[0]=5;
-  r=cw_cluster_bp(w,h,mode,b,d,counts,risk,weights,(int)fmax(0,accend-nowms()));if(r<0)return -1;stats[5]=r;ref_facts(b,d,n,risk,exact);if(ref_safe(b,d,n))goto finish;int remaining=(int)(MIN(accend-35,accstart+fmax(200,accms*.87))-nowms());if(remaining>0){r=cw_risk_refine(w,h,mode,b,d,risk,weights,remaining);if(r<0)return -1;stats[6]=r;ref_facts(b,d,n,risk,exact);if(ref_safe(b,d,n))goto finish;}
-  ref_calibrate(b,n,total,risk,exact);stats[7]=cw_extended_local_proof(w,h,mode,b,d,counts,risk,(int)(accend-nowms()));ref_facts(b,d,n,risk,exact);if(ref_safe(b,d,n))goto finish;}
- if(!ref_all(b,exact,n)){int remaining=(int)(MIN(start+ms-1550,nowms()+1200)-nowms());uint64_t h0=rhits;int r=cw_region_enhance(w,h,mode,b,d,counts,risk,types,av,remaining);if(r<0)return -1;stats[8]=r;stats[9]=(int)(rhits-h0);if(r)stats[0]=6;ref_facts(b,d,n,risk,exact);if(ref_safe(b,d,n))goto finish;}
- if(!ref_all(b,exact,n)){int remaining=(int)(MIN(start+ms-200,nowms()+1400)-nowms());int r=cw_global_proof(w,h,mode,b,d,total,counts,risk,remaining);if(r<0)return -1;stats[10]=r;if(r)stats[0]=7;}
- finish:if(ref_propagate(w,h,mode,b,d,total,counts,nowms()+80)<=0)return -1;ref_facts(b,d,n,risk,exact);if(!stats[1]){int r=cw_type_refine(w,h,mode,b,d,counts,types,av,(int)fmin(450,fmax(100,ms*.18)));if(r<0)return -1;stats[11]=r;if(ref_propagate(w,h,mode,b,d,total,counts,nowms()+80)<=0)return -1;ref_facts(b,d,n,risk,exact);}return 1;}
+ {double localstart=nowms();int localms=(int)fmax(200,fmin(350,ms*.22));int r=CW_STAGE(1,cw_pair_proof(w,h,mode,b,d,(int)fmax(45,fmin(220,localms*.22))));if(r<0)return -1;stats[2]=r;if(CW_STAGE(0,ref_propagate(w,h,mode,b,d,total,NULL,localstart+localms))<=0)return -1;ref_facts(b,d,n,risk,exact);stats[0]=2;if(ref_safe(b,d,n))goto finish;
+  uint64_t a=l_hits,c=l_hard;r=CW_STAGE(2,cw_local_infer(w,h,mode,b,d,total,risk,exact,(int)fmax(1,localms-(nowms()-localstart))));stats[3]=(int)(l_hits-a);stats[4]=(int)(l_hard-c);if(r<0)return -1;stats[0]=3;if(CW_STAGE(0,ref_propagate(w,h,mode,b,d,total,counts,nowms()+80))<=0)return -1;ref_facts(b,d,n,risk,exact);if(ref_safe(b,d,n))goto finish;}
+ {uint8_t quality[N]={0};double deadline=MIN(start+ms-150,nowms()+fmin(1800,ms*.30));int r=CW_STAGE(3,cw_typed_stage(w,h,mode,b,d,counts,types,quality,(int)(deadline-nowms()),0));if(r<0)return -1;if(r==2){stats[0]=4;stats[1]=1;ref_exact_scores(n,b,d,risk,exact,types,av);goto finish;}}
+ {double accstart=nowms(),accms=fmax(250,fmin(2500,ms*.50)-(accstart-start)),accend=accstart+fmax(200,accms),weights[5]={0};for(int j=0;j<n;j++)if(b[j]==COVERED&&risk[j]!=0&&risk[j]!=1)exact[j]=0;uint8_t quality[N]={0};int r=CW_STAGE(4,cw_typed_stage(w,h,mode,b,d,counts,types,quality,(int)fmax(120,accms*.35),1));if(r<0)return -1;if(r==2){stats[0]=4;stats[1]=1;ref_exact_scores(n,b,d,risk,exact,types,av);goto finish;}stats[0]=5;
+  r=CW_STAGE(5,cw_cluster_bp(w,h,mode,b,d,counts,risk,weights,(int)fmax(0,accend-nowms())));if(r<0)return -1;stats[5]=r;ref_facts(b,d,n,risk,exact);if(ref_safe(b,d,n))goto finish;int remaining=(int)(MIN(accend-35,accstart+fmax(200,accms*.87))-nowms());if(remaining>0){r=CW_STAGE(6,cw_risk_refine(w,h,mode,b,d,risk,weights,remaining));if(r<0)return -1;stats[6]=r;ref_facts(b,d,n,risk,exact);if(ref_safe(b,d,n))goto finish;}
+  ref_calibrate(b,n,total,risk,exact);stats[7]=CW_STAGE(7,cw_extended_local_proof(w,h,mode,b,d,counts,risk,(int)(accend-nowms())));ref_facts(b,d,n,risk,exact);if(ref_safe(b,d,n))goto finish;}
+ if(!ref_all(b,exact,n)){int remaining=(int)(MIN(start+ms-1550,nowms()+1200)-nowms());uint64_t h0=rhits;int r=CW_STAGE(8,cw_region_enhance(w,h,mode,b,d,counts,risk,types,av,remaining));if(r<0)return -1;stats[8]=r;stats[9]=(int)(rhits-h0);if(r)stats[0]=6;ref_facts(b,d,n,risk,exact);if(ref_safe(b,d,n))goto finish;}
+ if(!ref_all(b,exact,n)){int remaining=(int)(MIN(start+ms-200,nowms()+1400)-nowms());int r=CW_STAGE(9,cw_global_proof(w,h,mode,b,d,total,counts,risk,remaining));if(r<0)return -1;stats[10]=r;if(r)stats[0]=7;}
+ finish:if(CW_STAGE(0,ref_propagate(w,h,mode,b,d,total,counts,nowms()+80))<=0)return -1;ref_facts(b,d,n,risk,exact);if(!stats[1]){int r=CW_STAGE(10,cw_type_refine(w,h,mode,b,d,counts,types,av,(int)fmin(450,fmax(100,ms*.18))));if(r<0)return -1;stats[11]=r;if(CW_STAGE(0,ref_propagate(w,h,mode,b,d,total,counts,nowms()+80))<=0)return -1;ref_facts(b,d,n,risk,exact);}return 1;}
