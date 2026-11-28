@@ -47,11 +47,13 @@ jobs:
           Get-Item Complexweeper_Auto.exe | Select-Object Name, Length
 
       - name: Checksum
+        id: checksum
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $hash = (Get-FileHash -Algorithm SHA256 Complexweeper_Auto.exe).Hash.ToLowerInvariant()
           "$hash  Complexweeper_Auto.exe" | Set-Content -Path SHA256SUMS.txt -Encoding ascii
+          "hash=$hash" >> $env:GITHUB_OUTPUT
           Get-Content SHA256SUMS.txt
 
       - name: Resolve tag
@@ -72,16 +74,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.meta.outputs.tag }}
           SHA: ${{ github.sha }}
+          HASH: ${{ steps.checksum.outputs.hash }}
         run: |
           $ErrorActionPreference = 'Stop'
           $notes = @(
-            "Zig 0.14.1 Windows build from $env:SHA.",
-            '',
-            'Verify:',
-            '  gh release verify ' + $env:TAG,
-            '  gh release verify-asset ' + $env:TAG + ' Complexweeper_Auto.exe'
+            "SHA256: $env:HASH",
+            "Commit: $env:SHA"
           ) -join "`n"
-          Set-Content -Path RELEASE_NOTES.md -Value $notes -Encoding utf8
+          Set-Content -Path RELEASE_NOTES.md -Value $notes -Encoding ascii
           gh release create $env:TAG Complexweeper_Auto.exe SHA256SUMS.txt --target $env:SHA --title $env:TAG --notes-file RELEASE_NOTES.md
           if ($LASTEXITCODE -ne 0) { throw 'Release creation failed.' }
           $endpoint = 'repos/{0}/releases/tags/{1}' -f $env:GITHUB_REPOSITORY, $env:TAG

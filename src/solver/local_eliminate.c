@@ -37,13 +37,34 @@ static int cluster(Board *a,int root,int *vars,int *nv,int *cs,int *nc){*nv=1;va
  int pending[N],np=0;for(int i=0;i<*nv;i++){Adj q=a->adj[vars[i]];for(int j=0;j<q.n;j++)if(pos(pending,np,q.c[j])<0)pending[np++]=q.c[j];}
  while(*nc<15){int best=-1,bestadd=V+1,raw=0;for(int k=0;k<np;k++){int i=pending[k];if(pos(cs,*nc,i)>=0)continue;Clue *c=&a->c[i];int add=0;for(int j=0;j<c->n;j++)add+=pos(vars,*nv,c->v[j])<0;if(*nv+add>V)continue;if(add<bestadd||(add==bestadd&&c->raw<raw)){best=i;bestadd=add;raw=c->raw;}}if(best<0)break;cs[(*nc)++]=best;Clue *c=&a->c[best];for(int j=0;j<c->n;j++){int v=c->v[j];if(pos(vars,*nv,v)<0)vars[(*nv)++]=v;Adj q=a->adj[v];for(int k=0;k<q.n;k++)if(pos(pending,np,q.c[k])<0)pending[np++]=q.c[k];}}
  return 1;}
+/* Fill a dense clue factor with the same low-digit-first tuple order.
+ * The previous expression decoded each digit using two integer divisions.
+ * Maintain the three integer invariants instead; check deadlines at the
+ * same indices as the reference caller. Return -1 for a cutoff. */
+static int fill_clue_factor(double *out,int len,const int *vs,int nv,const int *sizes,const int vals[][5],int mode,int clue,double deadline,int timed){
+    int digits[8]={0},x=0,y=0,u=0,any=0;
+    for(int k=0;k<nv;k++){int t=vals[vs[k]][0];x+=dx[t];y+=dy[t];u+=t!=0;}
+    for(int i=0;i<len;i++){
+        if(timed&&!(i&4095)&&nowms()>deadline)return -1;
+        int ok=allowed(mode,clue,x,y,u!=0);out[i]=ok;any|=ok;
+        for(int k=0;k<nv;k++){
+            int v=vs[k],old=vals[v][digits[k]],carry=++digits[k]==sizes[v];
+            if(carry)digits[k]=0;
+            int t=vals[v][digits[k]];x+=dx[t]-dx[old];y+=dy[t]-dy[old];u+=(t!=0)-(old!=0);
+            if(!carry)break;
+        }
+    }
+    return any;
+}
 static int eliminate(Board *a,int root,const int *vars,int nv,const int *cs,int nc,const double *weights,double end,double *scores,uint8_t *mask){
  int sizes[V]={0},vals[V][5],active[V],rootv=pos(vars,nv,root);Fac fs[F]={0};int nf=0,ret=0;long work=0;for(int j=0;j<nv;j++){active[j]=j!=rootv;for(int t=0;t<5;t++)if(a->d[vars[j]]&(1<<t))vals[j][sizes[j]++]=t;if(!sizes[j])return -1;}
- for(int j=0;j<nc;j++){Clue *c=&a->c[cs[j]];int vv[8];for(int k=0;k<c->n;k++)vv[k]=pos(vars,nv,c->v[k]);Fac *f=&fs[nf++];if(!makefac(f,vv,c->n,sizes))goto done;int any=0;for(int i=0;i<f->len;i++){int x=0,y=0,u=0;for(int k=0;k<f->n;k++){int v=f->v[k],t=vals[v][i/f->stride[k]%sizes[v]];x+=dx[t];y+=dy[t];u|=t!=0;}f->a[i]=allowed(a->mode,c->clue,x,y,u);any|=f->a[i]>0;}if(!any){ret=-1;goto done;}if(nowms()>end)goto done;}
+ for(int j=0;j<nc;j++){Clue *c=&a->c[cs[j]];int vv[8];for(int k=0;k<c->n;k++)vv[k]=pos(vars,nv,c->v[k]);Fac *f=&fs[nf++];if(!makefac(f,vv,c->n,sizes))goto done;int any=fill_clue_factor(f->a,f->len,f->v,f->n,sizes,vals,a->mode,c->clue,end,0);if(!any){ret=-1;goto done;}if(nowms()>end)goto done;}
  for(int j=0;j<nv;j++){Fac *f=&fs[nf++];if(!makefac(f,&j,1,sizes))goto done;for(int k=0;k<sizes[j];k++)f->a[k]=fmax(1e-4,weights[vals[j][k]]);}
  for(int step=1;step<nv;step++){if(nowms()>end)goto done;int best=-1,bc=LIM+1,near[F],scope[V],nn=0,ns=0;for(int j=0;j<nv;j++)if(active[j]){int nn0,ns0,ne[F],sc[V];int cost=union_scope(fs,nf,j,ne,&nn0,sc,&ns0,sizes);if(cost<bc){bc=cost;best=j;nn=nn0;ns=ns0;memcpy(near,ne,nn*sizeof(int));memcpy(scope,sc,ns*sizeof(int));}}if(best<0)goto done;active[best]=0;int all[V],na=0;for(int i=0;i<ns;i++)if(scope[i]!=best)all[na++]=scope[i];all[na]=best;Fac out={0};if(!makefac(&out,all,na,sizes))goto done;na++;
   int inc[V][F]={0},ix[F]={0},digits[V]={0};for(int k=0;k<nn;k++){Fac *f=&fs[near[k]];for(int j=0;j<f->n;j++)inc[pos(all,na,f->v[j])][k]=f->stride[j];}
-  int complete=1;for(int i=0;i<bc;i++){if((++work&4095)==0&&(nowms()>end)){complete=0;break;}double z=1;for(int k=0;k<nn;k++){z*=fs[near[k]].a[ix[k]];if(!z)break;}out.a[i%out.len]+=z;for(int j=0;j<na;j++){digits[j]++;for(int k=0;k<nn;k++)ix[k]+=inc[j][k];if(digits[j]<sizes[all[j]])break;digits[j]=0;for(int k=0;k<nn;k++)ix[k]-=inc[j][k]*sizes[all[j]];}}
+  int complete=1,oi=0;const double *values[F];for(int k=0;k<nn;k++)values[k]=fs[near[k]].a;
+  for(int i=0;i<bc;i++){if((++work&4095)==0&&(nowms()>end)){complete=0;break;}double z=1;for(int k=0;k<nn;k++){z*=values[k][ix[k]];if(!z)break;}out.a[oi]+=z;if(++oi==out.len)oi=0;
+   for(int j=0;j<na;j++){int dim=sizes[all[j]];if(++digits[j]<dim){for(int k=0;k<nn;k++)ix[k]+=inc[j][k];break;}digits[j]=0;for(int k=0;k<nn;k++)ix[k]-=inc[j][k]*(dim-1);}}
   if(!complete){free(out.a);goto done;}double mx=0;for(int i=0;i<out.len;i++)mx=fmax(mx,out.a[i]);if(!mx){free(out.a);ret=-1;goto done;}for(int i=0;i<out.len;i++)out.a[i]/=mx;
   int k=0;for(int j=0;j<nf;j++){if(pos(near,nn,j)>=0)free(fs[j].a);else fs[k++]=fs[j];}nf=k;fs[nf++]=out;
  }
@@ -73,7 +94,31 @@ typedef struct{int n,vs[9],clue,first,second,nt;uint32_t *tab;double msg[9][5];}
 typedef struct{int n;int f[8],k[8];} BA;
 static uint32_t enc(const int *v,int n){uint32_t k=0;for(int i=0;i<n;i++)k|=(uint32_t)v[i]<<(3*i);return k;}
 /* Enumerate a single clue's actual allowed tuple table (at most 5^8). */
-static uint32_t *ctab(Board *a,const Clue *c,int *nt){int ts[8][5],sizes[8],p[8]={0},len=1;*nt=0;for(int k=0;k<c->n;k++){sizes[k]=0;for(int t=0;t<5;t++)if(a->d[c->v[k]]&(1<<t))ts[k][sizes[k]++]=t;if(!sizes[k])return NULL;len*=sizes[k];}uint32_t *tab=malloc((size_t)len*sizeof(uint32_t));if(!tab)return NULL;for(int i=0;i<len;i++){int x=0,y=0,u=0,v[8];for(int k=0;k<c->n;k++){int t=ts[k][p[k]];v[k]=t;x+=dx[t];y+=dy[t];u|=t!=0;}if(allowed(a->mode,c->clue,x,y,u))tab[(*nt)++]=enc(v,c->n);for(int k=0;k<c->n;k++){if(++p[k]<sizes[k])break;p[k]=0;}}return tab;}
+/* Same mixed-radix tuple order, updating integer sums only on carry. */
+static uint32_t *ctab(Board *a,const Clue *c,int *nt){
+    int ts[8][5],sizes[8],p[8]={0},len=1,x=0,y=0;
+    uint32_t code=0;
+    *nt=0;
+    for(int k=0;k<c->n;k++){
+        sizes[k]=0;
+        for(int t=0;t<5;t++)if(a->d[c->v[k]]&(1<<t))ts[k][sizes[k]++]=t;
+        if(!sizes[k])return NULL;
+        len*=sizes[k];int t=ts[k][0];x+=dx[t];y+=dy[t];code|=(uint32_t)t<<(3*k);
+    }
+    uint32_t *tab=malloc((size_t)len*sizeof(uint32_t));if(!tab)return NULL;
+    for(int i=0;i<len;i++){
+        if(allowed(a->mode,c->clue,x,y,code!=0))tab[(*nt)++]=code;
+        for(int k=0;k<c->n;k++){
+            int old=ts[k][p[k]],carry=++p[k]==sizes[k];
+            if(carry)p[k]=0;
+            int t=ts[k][p[k]];
+            x+=dx[t]-dx[old];y+=dy[t]-dy[old];
+            code^=(uint32_t)(old^t)<<(3*k);
+            if(!carry)break;
+        }
+    }
+    return tab;
+}
 static int proj(uint32_t code,const int *ix,int n){int key=0;for(int i=0;i<n;i++)key=key*5+((code>>(3*ix[i]))&7);return key;}
 static uint32_t embed(uint32_t code,const int *ix,int n){uint32_t z=0;for(int i=0;i<n;i++)z|=((code>>(3*i))&7)<<(3*ix[i]);return z;}
 static Join *makejoins(Board *a,int *nr,int cluster_only){Join *js=malloc((size_t)(NN)*sizeof(Join));if(!js)return NULL;*nr=0;for(int i=0;i<a->nc;i++){Clue *c=&a->c[i];uint8_t seen[N]={0};for(int v=0;v<c->n;v++){Adj ad=a->adj[c->v[v]];for(int k=0;k<ad.n;k++){int j=ad.c[k];if(j<=i||seen[j])continue;seen[j]=1;Clue *b=&a->c[j];Join q={.a=i,.b=j,.n=c->n};for(int x=0;x<c->n;x++){q.vs[x]=c->v[x];q.ap[x]=x;}for(int x=0;x<b->n;x++){int p=pos(q.vs,q.n,b->v[x]);if(p>=0){q.sp[q.sh]=p;q.tp[q.sh++]=x;}else{p=q.n;q.vs[q.n++]=b->v[x];}q.bp[x]=p;}if(q.sh<2||c->raw+b->raw>(cluster_only?100000:45000)||(cluster_only&&q.n>9))continue;q.score=cluster_only?q.sh*10-q.n-log2(c->raw+b->raw+1)*.25:-(double)(c->raw+b->raw);q.order=*nr;js[(*nr)++]=q;}}}return js;}
@@ -86,7 +131,50 @@ static void belief(BF *fs,BA *adj,const uint8_t *d,const double *weights,int v,i
 /* Single clue exact sum convolution (all outgoing messages). */
 #define GRID (17*17*2)
 static int gi(int x,int y,int u){return ((x+8)*17+y+8)*2+u;}
-static int single_out(BF *f,int mode,double inc[9][5],double out[9][5]){double fw[9][GRID]={{0}},bw[9][GRID]={{0}};fw[0][gi(0,0,0)]=1;for(int k=0;k<f->n;k++)for(int x=-k;x<=k;x++)for(int y=-k;y<=k;y++){if(abs(x)+abs(y)>k)continue;for(int u=0;u<2;u++){double p=fw[k][gi(x,y,u)];if(!p)continue;for(int t=0;t<5;t++)if(inc[k][t])fw[k+1][gi(x+dx[t],y+dy[t],u||(t!=0))]+=p*inc[k][t];}}int k=f->n;double total=0;for(int x=-k;x<=k;x++)for(int y=-k;y<=k;y++)for(int u=0;u<2;u++){if(abs(x)+abs(y)>k)continue;if(allowed(mode,f->clue,x,y,u)){bw[k][gi(x,y,u)]=1;total+=fw[k][gi(x,y,u)];}}if(!total)return 0;for(k=f->n-1;k>=0;k--){for(int x=-k;x<=k;x++)for(int y=-k;y<=k;y++){if(abs(x)+abs(y)>k)continue;for(int u=0;u<2;u++){int p=gi(x,y,u);for(int t=0;t<5;t++){double q=bw[k+1][gi(x+dx[t],y+dy[t],u||(t!=0))];bw[k][p]+=q*inc[k][t];out[k][t]+=q*fw[k][p];}}}}return 1;}
+/* Only (0,0) can have used==0. Keep all used==1 states, including
+ * zero-weight prefixes, because outgoing messages may need their suffix.
+ * The x,y,used,type traversal and arithmetic order of reachable states
+ * are identical to the scalar reference. */
+static int single_out(BF *f,int mode,double inc[9][5],double out[9][5]){
+    double fw[9][GRID]={{0}},bw[9][GRID]={{0}};
+    const int origin=gi(0,0,0);
+    const int offsets[5]={0,34,-34,2,-2};
+    fw[0][origin]=1;
+    for(int k=0;k<f->n;k++)for(int x=-k;x<=k;x++){
+        int lim=k-abs(x);
+        for(int y=-lim;y<=lim;y++){
+            int p=gi(x,y,0);
+            for(int u=(x||y)?1:0;u<2;u++){
+                double v=fw[k][p+u];if(!v)continue;
+                if(inc[k][0])fw[k+1][p+u]+=v*inc[k][0];
+                for(int t=1;t<5;t++)if(inc[k][t])fw[k+1][p+1+offsets[t]]+=v*inc[k][t];
+            }
+        }
+    }
+    int k=f->n;double total=0;
+    for(int x=-k;x<=k;x++){
+        int lim=k-abs(x);
+        for(int y=-lim;y<=lim;y++)for(int u=(x||y)?1:0;u<2;u++)if(allowed(mode,f->clue,x,y,u)){
+            int p=gi(x,y,u);bw[k][p]=1;total+=fw[k][p];
+        }
+    }
+    if(!total)return 0;
+    for(k=f->n-1;k>=0;k--)for(int x=-k;x<=k;x++){
+        int lim=k-abs(x);
+        for(int y=-lim;y<=lim;y++){
+            int p=gi(x,y,0);
+            for(int u=(x||y)?1:0;u<2;u++){
+                int j=p+u;double q=bw[k+1][j],v=fw[k][j];
+                bw[k][j]+=q*inc[k][0];out[k][0]+=q*v;
+                for(int t=1;t<5;t++){
+                    q=bw[k+1][p+1+offsets[t]];
+                    bw[k][j]+=q*inc[k][t];out[k][t]+=q*v;
+                }
+            }
+        }
+    }
+    return 1;
+}
 /* Persist messages only when factor identity and domain signature match. */
 #define BCACHE 2048
 typedef struct{uint64_t hash,age;int key[24],n;double m[9][5];} BC;
@@ -119,16 +207,17 @@ typedef struct {int nv,nf,nb,stored,work,cap,refs,ids[N],sz[N],vals[N][5],unary[
 static void rfree(RP *p){if(!p)return;for(int i=0;i<p->nf;i++){free(p->f[i].a);free(p->f[i].ctx);}for(int i=0;i<p->nb;i++){free(p->b[i].near);free(p->b[i].inc);}free(p->f);free(p->b);free(p);}
 static int rfactor(RP *p,const int *v,int n,int kind){if(n>R_SCOPE||p->nf==p->cap)return -1;int len=1;for(int k=0;k<n;k++){if(p->sz[v[k]]<1||len>R_LIMIT/p->sz[v[k]])return -1;len*=p->sz[v[k]];}if(p->stored>R_STORED-len)return -1;RF *f=&p->f[p->nf];f->n=n;f->kind=kind;f->len=len;int s=1;for(int k=0;k<n;k++){f->v[k]=v[k];f->stride[k]=s;s*=p->sz[v[k]];}f->a=calloc((size_t)len,sizeof(double));if(!f->a)return -1;p->stored+=len;return p->nf++;}
 static RP *rplan(Board *a,const int *ids,int nv,const int *cs,int nc,double deadline,int *status){*status=0;RP *p=calloc(1,sizeof(*p));if(!p)return NULL;p->nv=nv;p->cap=nc+2*nv;p->f=calloc(p->cap,sizeof(RF));p->b=calloc(nv,sizeof(RB));int *active=malloc((size_t)p->cap*sizeof(int)),*near=malloc((size_t)p->cap*sizeof(int));uint8_t left[N]={0};if(!p->f||!p->b||!active||!near)goto fail;memcpy(p->ids,ids,nv*sizeof(int));for(int k=0;k<nv;k++){int v=ids[k];left[v]=1;for(int t=0;t<5;t++)if(a->d[v]&(1<<t))p->vals[v][p->sz[v]++]=t;}
- for(int k=0;k<nc;k++){if(nowms()>deadline)goto fail;Clue *c=&a->c[cs[k]];int id=rfactor(p,c->v,c->n,0);if(id<0)goto fail;RF *f=&p->f[id];int ok=0;for(int z=0;z<f->len;z++){if(!(z&4095)&&nowms()>deadline)goto fail;int x=0,y=0,u=0;for(int j=0;j<f->n;j++){int v=f->v[j],t=p->vals[v][(z/f->stride[j])%p->sz[v]];x+=dx[t];y+=dy[t];u|=t!=0;}if(allowed(a->mode,c->clue,x,y,u)){f->a[z]=1;ok=1;}}if(!ok){*status=-1;goto fail;}}
+ for(int k=0;k<nc;k++){if(nowms()>deadline)goto fail;Clue *c=&a->c[cs[k]];int id=rfactor(p,c->v,c->n,0);if(id<0)goto fail;RF *f=&p->f[id];int ok=fill_clue_factor(f->a,f->len,f->v,f->n,p->sz,p->vals,a->mode,c->clue,deadline,1);if(ok<0)goto fail;if(!ok){*status=-1;goto fail;}}
  for(int k=0;k<nv;k++){int v=ids[k],id=rfactor(p,&v,1,1);if(id<0)goto fail;p->unary[v]=id;}int na=p->nf;for(int k=0;k<na;k++)active[k]=k;
  for(int step=0;step<nv;step++){if(nowms()>deadline)goto fail;int best=-1,cost=R_LIMIT+1,bs[R_SCOPE],bn=0;for(int k=0;k<nv;k++){int v=ids[k];if(!left[v])continue;int scope[R_SCOPE],ns=0,c=1;uint8_t seen[N]={0};for(int i=0;i<na&&c<=R_LIMIT;i++){RF *f=&p->f[active[i]];if(pos(f->v,f->n,v)<0)continue;for(int j=0;j<f->n;j++){int u=f->v[j];if(seen[u])continue;seen[u]=1;if(ns==R_SCOPE||c>R_LIMIT/p->sz[u]){c=R_LIMIT+1;break;}scope[ns++]=u;c*=p->sz[u];}}if(c<cost){best=v;cost=c;bn=ns;memcpy(bs,scope,ns*sizeof(int));}}if(best<0)goto fail;left[best]=0;int nn=0;for(int k=0;k<na;k++)if(pos(p->f[active[k]].v,p->f[active[k]].n,best)>=0)near[nn++]=active[k];if((int64_t)p->work+(int64_t)cost*(nn+2)>R_WORK)goto fail;p->work+=cost*(nn+2);int ns=0;for(int j=0;j<bn;j++)if(bs[j]!=best)bs[ns++]=bs[j];int out=rfactor(p,bs,ns,2);if(out<0)goto fail;bs[ns++]=best;RB *b=&p->b[p->nb++];b->v=best;b->n=nn;b->out=out;b->nd=ns;b->len=cost;b->near=malloc(nn*sizeof(int));b->inc=calloc((size_t)nn*ns,sizeof(int));if(!b->near||!b->inc)goto fail;memcpy(b->near,near,nn*sizeof(int));for(int j=0;j<ns;j++){b->dim[j]=p->sz[bs[j]];for(int q=0;q<nn;q++){RF *f=&p->f[near[q]];int z=pos(f->v,f->n,bs[j]);if(z>=0)b->inc[j*nn+q]=f->stride[z];}}int j=0;for(int k=0;k<na;k++)if(pos(p->f[active[k]].v,p->f[active[k]].n,best)<0)active[j++]=active[k];active[j++]=out;na=j;}
  free(active);free(near);*status=1;return p;
  fail:free(active);free(near);rfree(p);return NULL;}
 static int rnorm(double *a,int n){double mx=0;for(int i=0;i<n;i++)if(a[i]>mx)mx=a[i];if(!mx)return 0;for(int i=0;i<n;i++)a[i]/=mx;return 1;}
-static void radvance(RB *b,int *idx,int *p){for(int k=0;k<b->nd;k++){p[k]++;for(int q=0;q<b->n;q++)idx[q]+=b->inc[k*b->n+q];if(p[k]<b->dim[k])break;p[k]=0;for(int q=0;q<b->n;q++)idx[q]-=b->inc[k*b->n+q]*b->dim[k];}}
+static void radvance(RB *b,int *idx,int *p){for(int k=0;k<b->nd;k++){const int *inc=b->inc+k*b->n;if(++p[k]<b->dim[k]){for(int q=0;q<b->n;q++)idx[q]+=inc[q];break;}p[k]=0;int dim=b->dim[k]-1;for(int q=0;q<b->n;q++)idx[q]-=inc[q]*dim;}}
 static int rrun(RP *p,const double *weights,double *scores,double deadline){int ret=0;int *idx=malloc(p->cap*sizeof(int));if(!idx)return 0;for(int i=0;i<p->nf;i++){free(p->f[i].ctx);p->f[i].ctx=NULL;}for(int k=0;k<p->nv;k++){int v=p->ids[k];RF *f=&p->f[p->unary[v]];for(int j=0;j<f->len;j++)f->a[j]=fmax(1e-4,weights[p->vals[v][j]]);}
- for(int k=0;k<p->nb;k++){RB *b=&p->b[k];RF *o=&p->f[b->out];int ps[R_SCOPE]={0};memset(idx,0,b->n*sizeof(int));memset(o->a,0,o->len*sizeof(double));for(int i=0;i<b->len;i++){if(!(i&4095)&&nowms()>deadline)goto done;double z=1;for(int q=0;q<b->n;q++){z*=p->f[b->near[q]].a[idx[q]];if(!z)break;}o->a[i%o->len]+=z;radvance(b,idx,ps);}if(!rnorm(o->a,o->len)){ret=-1;goto done;}}
- for(int k=p->nb-1;k>=0;k--){RB *b=&p->b[k];RF *o=&p->f[b->out];if(!o->ctx){if(o->len!=1)goto done;o->ctx=malloc(sizeof(double));if(!o->ctx)goto done;o->ctx[0]=1;}for(int j=0;j<b->n;j++){RF *f=&p->f[b->near[j]];if(f->kind==2){f->ctx=calloc(f->len,sizeof(double));if(!f->ctx)goto done;}}double q[5]={0};int ps[R_SCOPE]={0};memset(idx,0,b->n*sizeof(int));for(int i=0;i<b->len;i++){if(!(i&4095)&&nowms()>deadline)goto done;double z=o->ctx[i%o->len];if(z){int zeros=0;for(int j=0;j<b->n;j++){double x=p->f[b->near[j]].a[idx[j]];if(x)z*=x;else zeros++;}if(!zeros)q[i/o->len]+=z;for(int j=0;j<b->n;j++){RF *f=&p->f[b->near[j]];if(f->kind!=2)continue;double x=f->a[idx[j]];if(!zeros)f->ctx[idx[j]]+=z/x;else if(zeros==1&&!x)f->ctx[idx[j]]+=z;}}radvance(b,idx,ps);}double sum=0;for(int t=0;t<p->sz[b->v];t++)sum+=q[t];if(!sum){ret=-1;goto done;}memset(scores+5*b->v,0,5*sizeof(double));for(int t=0;t<p->sz[b->v];t++)scores[5*b->v+p->vals[b->v][t]]=q[t]/sum;for(int j=0;j<b->n;j++){RF *f=&p->f[b->near[j]];if(f->kind==2&&!rnorm(f->ctx,f->len)){ret=-1;goto done;}}free(o->ctx);o->ctx=NULL;}
+ for(int k=0;k<p->nb;k++){RB *b=&p->b[k];RF *o=&p->f[b->out];int ps[R_SCOPE]={0};memset(idx,0,b->n*sizeof(int));memset(o->a,0,o->len*sizeof(double));const double *values[3*N];for(int q=0;q<b->n;q++)values[q]=p->f[b->near[q]].a;int oi=0;for(int i=0;i<b->len;i++){if(!(i&4095)&&nowms()>deadline)goto done;double z=1;for(int q=0;q<b->n;q++){z*=values[q][idx[q]];if(!z)break;}o->a[oi]+=z;if(++oi==o->len)oi=0;radvance(b,idx,ps);}if(!rnorm(o->a,o->len)){ret=-1;goto done;}}
+ for(int k=p->nb-1;k>=0;k--){RB *b=&p->b[k];RF *o=&p->f[b->out];if(!o->ctx){if(o->len!=1)goto done;o->ctx=malloc(sizeof(double));if(!o->ctx)goto done;o->ctx[0]=1;}for(int j=0;j<b->n;j++){RF *f=&p->f[b->near[j]];if(f->kind==2){f->ctx=calloc(f->len,sizeof(double));if(!f->ctx)goto done;}}double q[5]={0};int ps[R_SCOPE]={0};memset(idx,0,b->n*sizeof(int));const double *values[3*N];double *ctx[3*N];int cn=0,child[3*N];for(int j=0;j<b->n;j++){RF *f=&p->f[b->near[j]];values[j]=f->a;ctx[j]=f->ctx;if(f->kind==2)child[cn++]=j;}int oi=0,ti=0;
+  for(int i=0;i<b->len;i++){if(!(i&4095)&&nowms()>deadline)goto done;double z=o->ctx[oi];if(z){int zeros=0;for(int j=0;j<b->n;j++){double x=values[j][idx[j]];if(x)z*=x;else zeros++;}if(!zeros)q[ti]+=z;for(int k=0;k<cn;k++){int j=child[k];double x=values[j][idx[j]];if(!zeros)ctx[j][idx[j]]+=z/x;else if(zeros==1&&!x)ctx[j][idx[j]]+=z;}}if(++oi==o->len){oi=0;ti++;}radvance(b,idx,ps);}double sum=0;for(int t=0;t<p->sz[b->v];t++)sum+=q[t];if(!sum){ret=-1;goto done;}memset(scores+5*b->v,0,5*sizeof(double));for(int t=0;t<p->sz[b->v];t++)scores[5*b->v+p->vals[b->v][t]]=q[t]/sum;for(int j=0;j<b->n;j++){RF *f=&p->f[b->near[j]];if(f->kind==2&&!rnorm(f->ctx,f->len)){ret=-1;goto done;}}free(o->ctx);o->ctx=NULL;}
  ret=1;done:for(int i=0;i<p->nf;i++){free(p->f[i].ctx);p->f[i].ctx=NULL;}free(idx);return ret;}
 typedef struct{int *key,n;uint64_t hash,age;RP *p;} RC;
 static RC rcache[R_CACHE];static uint64_t rage,rhits;
@@ -174,7 +263,8 @@ static double lestimate(Board *a,LG *gs,int ng,const int *fr,int nf,BF *fs,BA *a
 /* Return 2: exact total-only occupancy; 1: some result; -1 contradiction. */
 int cw_local_infer(int w,int h,int mode,const int16_t *b,uint8_t *d,int total,double *risk,uint8_t *exact,int ms){Board *a=makeboard(w,h,mode,b,d);if(!a)return 0;double start=nowms(),end=start+fmax(150,ms),enum_end=MIN(end,start+fmax(75,fmin(450,ms*.35)));LG *gs=calloc(a->n,sizeof(LG));BF *fs=NULL;BA *adj=NULL;int fr[N],nf=0,ng=0,nlarge=0,nh=0,ret=1;uint8_t seen[N]={0},sc[N]={0};if(!gs){free(a);return 0;}for(int j=0;j<a->n;j++){if(b[j]!=COVERED)continue;nh++;if(d[j]==1||seen[j])continue;if(!a->adj[j].n){fr[nf++]=j;continue;}LG *g=&gs[ng++];g->ids[g->n++]=j;seen[j]=1;for(int k=0;k<g->n;k++){Adj ad=a->adj[g->ids[k]];for(int u=0;u<ad.n;u++){int i=ad.c[u];if(sc[i])continue;sc[i]=1;g->cs[g->nc++]=i;Clue *c=&a->c[i];for(int v=0;v<c->n;v++)if(!seen[c->v[v]]){seen[c->v[v]]=1;g->ids[g->n++]=c->v[v];}}}qsort(g->ids,g->n,sizeof(int),ricmp);qsort(g->cs,g->nc,sizeof(int),ricmp);}qsort(gs,ng,sizeof(LG),lgcmp);for(int i=0;i<ng;i++){LG *g=&gs[i];int r=lcount(a,g,enum_end);if(r<0){ret=-1;goto done;}g->done=r;if(!r){nlarge++;continue;}for(int k=0;k<g->n;k++){int j=g->ids[k];d[j]&=g->hist.t[k];if(!d[j]){ret=-1;goto done;}}}lfacts(a,risk,exact);if(lsafe(a))goto done;
  if(!nlarge){int stride=total+1,rows=ng+2;if(total<0||total>nh){ret=-1;goto done;}double *pre=malloc((size_t)rows*stride*sizeof(double)),*post=malloc((size_t)rows*stride*sizeof(double)),*f=malloc(stride*sizeof(double)),*o=malloc(stride*sizeof(double));if(!pre||!post||!f||!o){free(pre);free(post);free(f);free(o);ret=0;goto done;}for(int i=0;i<rows*stride;i++)pre[i]=post[i]=-INFINITY;pre[0]=post[(rows-1)*stride]=0;int K=0,free_unknown=0;for(int k=0;k<nf;k++)if(d[fr[k]]&1)free_unknown++;else K++;for(int i=0;i<=ng;i++){int max=i==ng?nf:gs[i].n;for(int k=0;k<=total;k++){f[k]=-INFINITY;if(i==ng){if(k>=K&&k<=K+free_unknown)f[k]=lgamma(free_unknown+1)-lgamma(k-K+1)-lgamma(free_unknown-k+K+1)+k*log(4.);}else if(k<=max&&gs[i].hist.a[k])f[k]=log(gs[i].hist.a[k]);}lconv(pre+i*stride,f,pre+(i+1)*stride,total,MIN(max,total));}double den=pre[(rows-1)*stride+total];if(!isfinite(den)){ret=-1;free(pre);free(post);free(f);free(o);goto done;}for(int i=ng;i>=0;i--){int max=i==ng?nf:gs[i].n;for(int k=0;k<=total;k++){f[k]=-INFINITY;if(i==ng){if(k>=K&&k<=K+free_unknown)f[k]=lgamma(free_unknown+1)-lgamma(k-K+1)-lgamma(free_unknown-k+K+1)+k*log(4.);}else if(k<=max&&gs[i].hist.a[k])f[k]=log(gs[i].hist.a[k]);}lconv(post+(i+1)*stride,f,post+i*stride,total,MIN(max,total));}for(int i=0;i<=ng;i++){int max=i==ng?nf:gs[i].n,len=i==ng?nf:gs[i].n;lconv(pre+i*stride,post+(i+1)*stride,o,total,total);for(int k=0;k<len;k++){int j=i==ng?fr[k]:gs[i].ids[k];if(exact[j])continue;double yes=-INFINITY,no=-INFINITY;for(int x=0;x<=max&&x<=total;x++){double other=o[total-x];if(!isfinite(other))continue;if(i==ng){if(x<K||x>K+free_unknown||!free_unknown)continue;double z=lgamma(free_unknown+1)-lgamma(x-K+1)-lgamma(free_unknown-x+K+1)+x*log(4.);if(x>K)yes=logadd(yes,other+z+log((double)(x-K)/free_unknown));if(x<K+free_unknown)no=logadd(no,other+z+log((double)(free_unknown-x+K)/free_unknown));}else{uint32_t all=gs[i].hist.a[x],y=gs[i].hist.b[k][x];if(y)yes=logadd(yes,other+log(y));if(all>y)no=logadd(no,other+log(all-y));}}if(!isfinite(yes))d[j]&=1;else if(!isfinite(no))d[j]&=30;double p=!isfinite(yes)?0:!isfinite(no)?1:fmax(1e-12,fmin(1-1e-12,floor(exp(yes-den)*1e12+1e-6)/1e12));risk[j]=p;exact[j]=1;}}free(pre);free(post);free(f);free(o);ret=2;goto done;}
- fs=calloc(a->nc,sizeof(BF));adj=calloc(a->n,sizeof(BA));if(!fs||!adj){ret=0;goto done;}int nfac=0,fixed=0,un=0;for(int j=0;j<a->n;j++)if(b[j]==COVERED){fixed+=!(d[j]&1);un+=(d[j]&1)&&d[j]>1;}double rho=fmax(.01,fmin(.99,(double)(total-fixed)/fmax(1,un))),lambda=rho/(1-rho);for(int i=0;i<ng;i++)if(!gs[i].done)for(int k=0;k<gs[i].nc;k++){Clue *c=&a->c[gs[i].cs[k]];BF *f=&fs[nfac];f->n=c->n;f->clue=c->clue;f->first=c->id;f->second=-2;memcpy(f->vs,c->v,c->n*sizeof(int));message_load(a,f);for(int j=0;j<f->n;j++){BA *l=&adj[f->vs[j]];l->f[l->n]=nfac;l->k[l->n++]=j;}nfac++;}lestimate(a,gs,ng,fr,nf,fs,adj,lambda,risk,exact);for(int pass=0;pass<12&&nowms()<end-12;pass++){double delta=0;int complete=1;for(int i=0;i<nfac;i++){if(nowms()>end-10){complete=0;break;}BF *f=&fs[i];double in[9][5]={{0}},out[9][5]={{0}};for(int k=0;k<f->n;k++)lbelief(fs,adj,d,lambda,f->vs[k],i,in[k]);if(!single_out(f,mode,in,out))continue;for(int k=0;k<f->n;k++){lnorm(out[k],d[f->vs[k]]);for(int t=0;t<5;t++){double v=.55*out[k][t]+.45*f->msg[k][t];delta=fmax(delta,fabs(v-f->msg[k][t]));f->msg[k][t]=v;}}}double mean=lestimate(a,gs,ng,fr,nf,fs,adj,lambda,risk,exact),err=total-mean;if(!complete)break;lambda=fmax(1e-6,fmin(1e6,lambda*exp(fmax(-.7,fmin(.7,err/fmax(1,nh*.18))))));if(delta<.002&&fabs(err)<.3)break;}for(int i=0;i<nfac;i++)message_save(a,&fs[i]);int target=total;for(int j=0;j<a->n;j++)if(b[j]==COVERED){if(exact[j])target-=risk[j]==1;else{double p=risk[j];risk[j]=1/(1+exp(log((1-p)/p)/1.7));}}double lo=-30,hi=30;for(int k=0;k<45;k++){double mid=(lo+hi)/2,s=0;for(int j=0;j<a->n;j++)if(b[j]==COVERED&&!exact[j])s+=1/(1+exp(log((1-risk[j])/risk[j])-mid));if(s<target)lo=mid;else hi=mid;}for(int j=0;j<a->n;j++)if(b[j]==COVERED&&!exact[j])risk[j]=fmax(1e-9,fmin(1-1e-9,1/(1+exp(log((1-risk[j])/risk[j])-(lo+hi)/2))));
+ fs=calloc(a->nc,sizeof(BF));adj=calloc(a->n,sizeof(BA));if(!fs||!adj){ret=0;goto done;}int nfac=0,fixed=0,un=0;for(int j=0;j<a->n;j++)if(b[j]==COVERED){fixed+=!(d[j]&1);un+=(d[j]&1)&&d[j]>1;}double rho=fmax(.01,fmin(.99,(double)(total-fixed)/fmax(1,un))),lambda=rho/(1-rho);for(int i=0;i<ng;i++)if(!gs[i].done)for(int k=0;k<gs[i].nc;k++){Clue *c=&a->c[gs[i].cs[k]];BF *f=&fs[nfac];f->n=c->n;f->clue=c->clue;f->first=c->id;f->second=-2;memcpy(f->vs,c->v,c->n*sizeof(int));message_load(a,f);for(int j=0;j<f->n;j++){BA *l=&adj[f->vs[j]];l->f[l->n]=nfac;l->k[l->n++]=j;}nfac++;}lestimate(a,gs,ng,fr,nf,fs,adj,lambda,risk,exact);for(int pass=0;pass<12&&nowms()<end-12;pass++){double delta=0;int complete=1;for(int i=0;i<nfac;i++){if(nowms()>end-10){complete=0;break;}BF *f=&fs[i];double in[9][5]={{0}},out[9][5]={{0}};for(int k=0;k<f->n;k++)lbelief(fs,adj,d,lambda,f->vs[k],i,in[k]);if(!single_out(f,mode,in,out))continue;for(int k=0;k<f->n;k++){lnorm(out[k],d[f->vs[k]]);for(int t=0;t<5;t++){double v=.55*out[k][t]+.45*f->msg[k][t];delta=fmax(delta,fabs(v-f->msg[k][t]));f->msg[k][t]=v;}}}double mean=lestimate(a,gs,ng,fr,nf,fs,adj,lambda,risk,exact),err=total-mean;if(!complete)break;lambda=fmax(1e-6,fmin(1e6,lambda*exp(fmax(-.7,fmin(.7,err/fmax(1,nh*.18))))));if(delta<.002&&fabs(err)<.3)break;}for(int i=0;i<nfac;i++)message_save(a,&fs[i]);int target=total;for(int j=0;j<a->n;j++)if(b[j]==COVERED){if(exact[j])target-=risk[j]==1;else{double p=risk[j];risk[j]=1/(1+exp(log((1-p)/p)/1.7));}}/* The odds are invariant across the bisection. Preserve row order. */
+ int odds_n=0,odds_id[N];double odds[N];for(int j=0;j<a->n;j++)if(b[j]==COVERED&&!exact[j]){odds_id[odds_n]=j;odds[odds_n++]=log((1-risk[j])/risk[j]);}double lo=-30,hi=30;for(int k=0;k<45;k++){double mid=(lo+hi)/2,s=0;for(int j=0;j<odds_n;j++)s+=1/(1+exp(odds[j]-mid));if(s<target)lo=mid;else hi=mid;}for(int j=0;j<odds_n;j++)risk[odds_id[j]]=fmax(1e-9,fmin(1-1e-9,1/(1+exp(odds[j]-(lo+hi)/2))));
  // Reference focused local proof: the five lowest-risk candidates; 7 clues, 12 variables.
  {int rank[N],nr=0;for(int j=0;j<a->n;j++)if(b[j]==COVERED&&!exact[j]&&a->adj[j].n)rank[nr++]=j;for(int i=1;i<nr;i++){int j=rank[i],k=i;while(k&&risk[rank[k-1]]>risk[j]){rank[k]=rank[k-1];k--;}rank[k]=j;}double until=MIN(end,nowms()+120);for(int k=0;k<nr&&k<5&&nowms()<until;k++){int j=rank[k],todo[N*8],head=0,tail=0;uint8_t visited[N]={0};LG g={.n=1,.ids={j}};Adj ad=a->adj[j];for(int v=0;v<ad.n;v++)todo[tail++]=ad.c[v];while(head<tail&&g.nc<7){int ci=todo[head++];if(visited[ci])continue;visited[ci]=1;Clue *c=&a->c[ci];int extra=0;for(int v=0;v<c->n;v++)extra+=pos(g.ids,g.n,c->v[v])<0;if(g.n+extra>12)continue;g.cs[g.nc++]=ci;for(int v=0;v<c->n;v++){int u=c->v[v];if(pos(g.ids,g.n,u)<0)g.ids[g.n++]=u;Adj z=a->adj[u];for(int t=0;t<z.n;t++)if(!visited[z.c[t]]&&tail<N*8)todo[tail++]=z.c[t];}}if(!g.nc)continue;uint8_t ds[N];memcpy(ds,d,a->n);ds[j]&=30;int nodes=0;int x=lwalk(a,&g,ds,NULL,MIN(until,nowms()+24),&nodes,3500,1);if(x==0){d[j]=1;risk[j]=0;exact[j]=1;}}}
  done:free(gs);free(fs);free(adj);free(a);return ret;}
@@ -201,7 +291,7 @@ static int ref_propagate(int w,int h,int mode,const int16_t *b,uint8_t *d,int to
  for(int j=0;j<n;j++)if(b[j]>=-64&&b[j]<=64){int k=0;for(int y=j/w-1;y<=j/w+1;y++)for(int x=j%w-1;x<=j%w+1;x++){if(x<0||x>=w||y<0||y>=h)continue;int v=y*w+x;if(b[v]==COVERED&&d[v]>1)k++;}if(!k){free(a);return 0;}}
  int change=1,ret=1;while(change&&nowms()<end){change=0;for(int i=0;i<a->nc;i++){Clue *c=&a->c[i];uint8_t s[8];if(!lsupport(a,c,d,s)){ret=0;goto done;}for(int k=0;k<c->n;k++){int j=c->v[k],m=d[j]&s[k];if(!m){ret=0;goto done;}if(m!=d[j]){d[j]=m;change=1;}}}for(int si=1;si<=30;si++){if(!counts&&si!=30)continue;int want=total,lo=0,hi=0;if(counts){want=0;for(int t=0;t<5;t++)if(si&(1<<t))want+=cap[t];}for(int j=0;j<n;j++)if(b[j]==COVERED){lo+=!(d[j]&~si);hi+=!!(d[j]&si);}if(want<lo||want>hi){ret=0;goto done;}if(want==lo||want==hi)for(int j=0;j<n;j++)if(b[j]==COVERED){int m=d[j];if(want==lo&&(m&~si))m&=~si;if(want==hi&&(m&si))m&=si;if(!m){ret=0;goto done;}if(m!=d[j]){d[j]=m;change=1;}}}}
  done:free(a);return ret;}
-static void ref_calibrate(const int16_t *b,int n,int total,double *risk,const uint8_t *exact){int goal=total,uncertain=0;for(int j=0;j<n;j++)if(b[j]==COVERED){if(exact[j])goal-=risk[j]==1;else if(isfinite(risk[j]))uncertain++;}if(goal<=0||goal>=uncertain)return;double lo=-25,hi=25;for(int it=0;it<32;it++){double m=(lo+hi)/2,s=0;for(int j=0;j<n;j++)if(b[j]==COVERED&&!exact[j]&&isfinite(risk[j])){double p=fmax(1e-8,fmin(1-1e-8,risk[j]));s+=1/(1+exp(log((1-p)/p)-m));}if(s<goal)lo=m;else hi=m;}for(int j=0;j<n;j++)if(b[j]==COVERED&&!exact[j]&&isfinite(risk[j])){double p=fmax(1e-8,fmin(1-1e-8,risk[j]));risk[j]=1/(1+exp(log((1-p)/p)-(lo+hi)/2));}}
+static void ref_calibrate(const int16_t *b,int n,int total,double *risk,const uint8_t *exact){int goal=total,uncertain=0,ids[N];double odds[N];for(int j=0;j<n;j++)if(b[j]==COVERED){if(exact[j])goal-=risk[j]==1;else if(isfinite(risk[j]))ids[uncertain++]=j;}if(goal<=0||goal>=uncertain)return;for(int j=0;j<uncertain;j++){double p=fmax(1e-8,fmin(1-1e-8,risk[ids[j]]));odds[j]=log((1-p)/p);}double lo=-25,hi=25;for(int it=0;it<32;it++){double m=(lo+hi)/2,s=0;for(int j=0;j<uncertain;j++)s+=1/(1+exp(odds[j]-m));if(s<goal)lo=m;else hi=m;}for(int j=0;j<uncertain;j++)risk[ids[j]]=1/(1+exp(odds[j]-(lo+hi)/2));}
 static void ref_exact_scores(int n,const int16_t *b,uint8_t *d,double *risk,uint8_t *exact,double *types,uint8_t *av){for(int j=0;j<n;j++)if(b[j]==COVERED){double p=1-types[5*j];risk[j]=d[j]==1?0:!(d[j]&1)?1:fmax(1e-12,fmin(1-1e-12,floor(p*1e12+1e-5)/1e12));exact[j]=1;av[j]=1;for(int t=0;t<5;t++){double v=types[j*5+t];types[j*5+t]=floor(v*1e12+1e-5)/1e12;}}}
 /* Stats: stage, typed-exact, pair joins, local count cache hits, local cutoff
  * cache hits, BP sweeps, VE refined, extended proofs, separator solved,
